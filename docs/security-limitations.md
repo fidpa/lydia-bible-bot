@@ -62,7 +62,11 @@ soft control.
 
 ### 3. Bot Token in Telegram Download URLs (Audit: C3, partial)
 
-**What we do:** Redact tokens from audit log output.
+**What we do:** Redact tokens from audit log output and from everything the
+process prints to the console, including errors that libraries log on their own
+(the grammY runner prints failed `getUpdates` calls, and the nested fetch error
+carries the request URL with the token). Redaction matches the configured token
+and anything shaped like a Telegram bot token.
 
 **What we don't do:** Avoid using tokens in `fetch()` URLs.
 

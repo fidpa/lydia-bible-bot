@@ -7,6 +7,8 @@
 import { Bot } from "grammy";
 import { run, sequentialize } from "@grammyjs/runner";
 import { TELEGRAM_TOKEN, WORKING_DIR, ALLOWED_USERS, RESTART_FILE } from "./config";
+// Installs the console redaction before the runner can log anything.
+import "./utils";
 import { unlinkSync, readFileSync, existsSync } from "fs";
 import {
   handleStart,

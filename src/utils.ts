@@ -8,6 +8,7 @@ import type { Chat } from "grammy/types";
 import type { Context } from "grammy";
 import type { AuditEvent } from "./types";
 import { unlinkSync, statSync, rmSync } from "fs";
+import { inspect } from "util";
 import {
   AUDIT_LOG_PATH,
   AUDIT_LOG_JSON,
@@ -20,10 +21,14 @@ import {
 
 // ============== Secret Redaction ==============
 
+// Telegram bot token shape (bot id, colon, 35-character secret). Catches
+// tokens that are not the configured one, e.g. after a token rotation.
+const BOT_TOKEN_PATTERN = /\d{8,10}:[A-Za-z0-9_-]{35}/g;
+
 /**
  * Redact known secrets from a string before logging.
  */
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   let redacted = text;
   // Redact Telegram bot token
   if (TELEGRAM_TOKEN) {
@@ -34,7 +39,29 @@ function redactSecrets(text: string): string {
   if (anthropicKey) {
     redacted = redacted.replaceAll(anthropicKey, "[REDACTED]");
   }
-  return redacted;
+  return redacted.replace(BOT_TOKEN_PATTERN, "[REDACTED]");
+}
+
+// ============== Console Redaction ==============
+
+/**
+ * Libraries log on their own, past bot.catch and the audit log. The grammY
+ * runner prints failed getUpdates calls with console.error, and the nested
+ * fetch error carries the request URL including the bot token in its `path`
+ * property. Objects are therefore formatted to a string first (nested
+ * properties included) and redacted afterwards.
+ */
+function redactLogArg(arg: unknown): unknown {
+  if (typeof arg === "string") return redactSecrets(arg);
+  if (arg === null || (typeof arg !== "object" && typeof arg !== "function")) {
+    return arg;
+  }
+  return redactSecrets(inspect(arg, { depth: 5 }));
+}
+
+for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+  const original = console[level].bind(console);
+  console[level] = (...args: unknown[]) => original(...args.map(redactLogArg));
 }
 
 // ============== Audit Logging ==============

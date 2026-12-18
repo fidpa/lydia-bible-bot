@@ -28,7 +28,7 @@ Telegram message → Handler → Auth check → Rate limit → Claude session �
 - **`src/session.ts`** - `ClaudeSession` class wrapping Agent SDK with streaming, session persistence (`~/.lydia-bibel-bot/sessions.json`), and defense-in-depth safety checks
 - **`src/security.ts`** - `RateLimiter` (token bucket), path validation, command safety checks
 - **`src/formatting.ts`** - Markdown→HTML conversion for Telegram, tool status emoji formatting
-- **`src/utils.ts`** - Audit logging, voice transcription (local whisper-cli), typing indicators
+- **`src/utils.ts`** - Audit logging, console secret redaction, voice transcription (local whisper-cli), typing indicators
 - **`src/types.ts`** - Shared TypeScript types
 
 ### Handlers (`src/handlers/`)

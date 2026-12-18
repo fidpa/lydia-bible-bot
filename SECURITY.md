@@ -173,6 +173,11 @@ Logged events:
 
 Enable JSON format for easier parsing: `AUDIT_LOG_JSON=true`
 
+Secrets are redacted in the audit log and in console output. The console
+methods are wrapped at startup, so errors that libraries log on their own (for
+example a failed Telegram request whose URL contains the bot token) are redacted
+too.
+
 ## Known Limitations
 
 For a detailed analysis of architectural security limitations - including what

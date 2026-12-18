@@ -178,7 +178,7 @@ lydia-bible-bot/
 │   ├── session.ts         # ClaudeSession class (Agent SDK, streaming, persistence)
 │   ├── security.ts        # RateLimiter, path validation, command safety
 │   ├── formatting.ts      # Markdown -> Telegram HTML conversion
-│   ├── utils.ts           # Audit logging, voice transcription, typing indicators
+│   ├── utils.ts           # Audit logging, console redaction, voice transcription, typing indicators
 │   ├── types.ts           # Shared TypeScript types
 │   └── handlers/
 │       ├── text.ts        # Text messages with group mention filtering

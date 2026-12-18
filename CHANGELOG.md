@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.11] - 2026-12-18: Console output no longer carries the bot token
+
+One security fix and a dependency update within the declared range. There are no
+configuration changes. A deployment picks up both on the next restart, after
+`bun install`.
+
+### Security
+
+- **Console output is redacted before it is printed.** Until now only the audit
+  log was redacted. Libraries log on their own, past `bot.catch` and the audit log:
+  the grammY runner prints a failed `getUpdates` call with `console.error`, and the
+  nested fetch error carries the request URL, including the bot token, in its
+  `path` property. With the bot running under a LaunchAgent or systemd, that line
+  ends up in the service log. `src/utils.ts` now wraps `console.log`, `info`,
+  `warn`, `error` and `debug` once at startup, and `src/index.ts` imports it ahead
+  of the runner. Strings are redacted directly. Objects are formatted with
+  `util.inspect` at depth 5 first, so the nested property is covered, and
+  redacted afterwards. `redactSecrets()` also matches anything shaped like a
+  Telegram bot token (eight to ten digits, a colon, 35 characters), so a token
+  that was rotated out of the configuration is caught as well. Measured with a
+  probe that logs a token-shaped value once inside a string and once as
+  `cause.path` of a nested error: both come out as `[REDACTED]`, ordinary
+  arguments are printed unchanged, and no token-shaped string is left in the
+  output (a synthetic error, not a run of the real runner). The cost is that
+  objects reach the console as their `inspect` string, and anything nested deeper
+  than five levels is shown as `[Object]`. `SECURITY.md` and
+  `docs/security-limitations.md` now say that the console is covered too
+
+### Changed
+
+- **Dependencies updated within their declared ranges.**
+  `@anthropic-ai/claude-agent-sdk` moves from 0.3.331 to 0.3.345 (the range in
+  `package.json` is now `^0.3.345`). `bun.lock` also moves transitive packages
+  (53 lines added, 45 removed), among them `@anthropic-ai/sdk` 0.116.0 -> 1.20.0,
+  `@hono/node-server` 1.19.9 -> 2.1.11 and `@types/node` 25.2.3 -> 26.6.12.
+  `bun install --frozen-lockfile`, the type check and the bundle probe pass on the
+  result
+
 ## [1.5.10] - 2026-11-24: The type check runs on TypeScript 7
 
 A development-tooling release. A running bot does not change, and there are no
@@ -586,7 +624,8 @@ unrestricted agent, and `docs/security-limitations.md` says where they stop.
 - Core architecture: Grammy Telegram bot, Claude Agent SDK integration, streaming responses,
   multi-modal input (text, voice, photo, document, video), MCP support
 
-[Unreleased]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.10...HEAD
+[Unreleased]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.11...HEAD
+[1.5.11]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.10...v1.5.11
 [1.5.10]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.9...v1.5.10
 [1.5.9]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.8...v1.5.9
 [1.5.8]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.7...v1.5.8
