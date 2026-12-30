@@ -21,6 +21,7 @@ import {
   transcribeVoice,
   startTypingIndicator,
 } from "../utils";
+import { handleProcessingError } from "./media-group";
 import { StreamingState, createStatusCallback } from "./streaming";
 
 // Supported audio file extensions
@@ -51,6 +52,7 @@ export function isAudioFile(fileName?: string, mimeType?: string): boolean {
 
 /**
  * Process an audio file: transcribe and send to Claude.
+ * The caller owns the run behind the signal and finishes it.
  */
 export async function processAudioFile(
   ctx: Context,
@@ -58,7 +60,8 @@ export async function processAudioFile(
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ): Promise<void> {
   if (!TRANSCRIPTION_AVAILABLE) {
     await ctx.reply(
@@ -68,14 +71,14 @@ export async function processAudioFile(
   }
 
   const session = getSession(userId);
-  const stopProcessing = session.startProcessing();
   const typing = startTypingIndicator(ctx);
 
   try {
     // Transcribe
     const statusMsg = await ctx.reply("🎤 Höre zu...");
 
-    const transcript = await transcribeVoice(filePath);
+    const transcript = await transcribeVoice(filePath, signal);
+    signal.throwIfAborted();
     if (!transcript) {
       await ctx.api.editMessageText(
         chatId,
@@ -121,6 +124,7 @@ export async function processAudioFile(
       username,
       userId,
       statusCallback,
+      signal,
       chatId,
       ctx
     );
@@ -128,19 +132,8 @@ export async function processAudioFile(
     // Audit log
     await auditLog(userId, username, "AUDIO", transcript, claudeResponse);
   } catch (error) {
-    console.error("Error processing audio:", error);
-
-    if (String(error).includes("abort") || String(error).includes("cancel")) {
-      const wasInterrupt = session.consumeInterruptFlag();
-      if (!wasInterrupt) {
-        await ctx.reply("🛑 Abgebrochen.");
-      }
-    } else {
-      console.error("Audio handler error:", error);
-      await ctx.reply("❌ Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
-    }
+    await handleProcessingError(ctx, error, [], signal);
   } finally {
-    stopProcessing();
     typing.stop();
 
     // Clean up audio file
@@ -190,34 +183,45 @@ export async function handleAudio(ctx: Context): Promise<void> {
 
   console.log(`Received audio from @${username}`);
 
-  // 3. Download audio file
-  let audioPath: string;
+  const run = getSession(userId).startProcessing();
   try {
-    const file = await ctx.getFile();
-    const timestamp = Date.now();
-    const rawExt = audio.file_name?.split(".").pop() || "mp3";
-    const ext = rawExt.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "mp3";
-    const random = crypto.randomUUID().slice(0, 8);
-    audioPath = `${TEMP_DIR}/audio_${timestamp}_${random}.${ext}`;
+    // 3. Download audio file
+    let audioPath: string;
+    try {
+      const file = await ctx.getFile();
+      const timestamp = Date.now();
+      const rawExt = audio.file_name?.split(".").pop() || "mp3";
+      const ext = rawExt.replace(/[^a-zA-Z0-9]/g, "").slice(0, 10) || "mp3";
+      const random = crypto.randomUUID().slice(0, 8);
+      audioPath = `${TEMP_DIR}/audio_${timestamp}_${random}.${ext}`;
 
-    const response = await fetch(
-      `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`
+      const response = await fetch(
+        `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`,
+        { signal: run.signal }
+      );
+      const buffer = await response.arrayBuffer();
+      await Bun.write(audioPath, buffer);
+    } catch (error) {
+      if (run.signal.aborted) {
+        await handleProcessingError(ctx, error, [], run.signal);
+        return;
+      }
+      console.error("Failed to download audio:", error);
+      await ctx.reply("❌ Die Audiodatei konnte leider nicht geladen werden.");
+      return;
+    }
+
+    // 4. Process audio
+    await processAudioFile(
+      ctx,
+      audioPath,
+      ctx.message?.caption,
+      userId,
+      username,
+      chatId,
+      run.signal
     );
-    const buffer = await response.arrayBuffer();
-    await Bun.write(audioPath, buffer);
-  } catch (error) {
-    console.error("Failed to download audio:", error);
-    await ctx.reply("❌ Die Audiodatei konnte leider nicht geladen werden.");
-    return;
+  } finally {
+    run.finish();
   }
-
-  // 4. Process audio
-  await processAudioFile(
-    ctx,
-    audioPath,
-    ctx.message?.caption,
-    userId,
-    username,
-    chatId
-  );
 }

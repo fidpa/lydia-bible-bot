@@ -17,6 +17,7 @@ import {
   checkInterrupt,
   startTypingIndicator,
 } from "../utils";
+import { handleProcessingError } from "./media-group";
 import { StreamingState, createStatusCallback } from "./streaming";
 
 /**
@@ -55,6 +56,20 @@ export async function handleText(ctx: Context): Promise<void> {
     return;
   }
 
+  await processText(ctx, message, userId, username, chatId);
+}
+
+/**
+ * Send a text to Claude and stream the answer into the chat. Used for incoming
+ * messages and for /retry, which has only the stored text and no message.
+ */
+export async function processText(
+  ctx: Context,
+  message: string,
+  userId: number,
+  username: string,
+  chatId: number
+): Promise<void> {
   const session = getSession(userId);
 
   // 3. Rate limit check
@@ -79,7 +94,7 @@ export async function handleText(ctx: Context): Promise<void> {
   }
 
   // 6. Mark processing started
-  const stopProcessing = session.startProcessing();
+  const run = session.startProcessing();
 
   // 7. Start typing indicator
   const typing = startTypingIndicator(ctx);
@@ -98,6 +113,7 @@ export async function handleText(ctx: Context): Promise<void> {
         username,
         userId,
         statusCallback,
+        run.signal,
         chatId,
         ctx
       );
@@ -109,17 +125,17 @@ export async function handleText(ctx: Context): Promise<void> {
       const errorStr = String(error);
       const isClaudeCodeCrash = errorStr.includes("exited with code");
 
-      // Clean up any partial messages from this attempt
-      for (const toolMsg of state.toolMessages) {
-        try {
-          await ctx.api.deleteMessage(toolMsg.chat.id, toolMsg.message_id);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
-
       // Retry on Claude Code crash (not user cancellation)
-      if (isClaudeCodeCrash && attempt < MAX_RETRIES) {
+      if (isClaudeCodeCrash && attempt < MAX_RETRIES && !run.signal.aborted) {
+        // Clean up any partial messages from this attempt
+        for (const toolMsg of state.toolMessages) {
+          try {
+            await ctx.api.deleteMessage(toolMsg.chat.id, toolMsg.message_id);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+
         console.log(
           `Claude Code crashed, retrying (attempt ${attempt + 2}/${MAX_RETRIES + 1})...`
         );
@@ -132,24 +148,12 @@ export async function handleText(ctx: Context): Promise<void> {
       }
 
       // Final attempt failed or non-retryable error
-      console.error("Error processing message:", error);
-
-      // Check if it was a cancellation
-      if (errorStr.includes("abort") || errorStr.includes("cancel")) {
-        // Only show "Query stopped" if it was an explicit stop, not an interrupt from a new message
-        const wasInterrupt = session.consumeInterruptFlag();
-        if (!wasInterrupt) {
-          await ctx.reply("🛑 Abgebrochen.");
-        }
-      } else {
-        console.error("User-facing error:", errorStr);
-        await ctx.reply("❌ Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
-      }
+      await handleProcessingError(ctx, error, state.toolMessages, run.signal);
       break; // Exit loop after handling error
     }
   }
 
   // 11. Cleanup
-  stopProcessing();
+  run.finish();
   typing.stop();
 }

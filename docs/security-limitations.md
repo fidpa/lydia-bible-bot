@@ -66,7 +66,12 @@ soft control.
 process prints to the console, including errors that libraries log on their own
 (the grammY runner prints failed `getUpdates` calls, and the nested fetch error
 carries the request URL with the token). Redaction matches the configured token
-and anything shaped like a Telegram bot token.
+and anything shaped like a Telegram bot token. Uncaught exceptions and unhandled
+rejections go through the same path, because Bun would otherwise print them
+itself, including the nested fetch error's `path` with the token (for example
+when `getMe()` fails at startup). `src/config.ts` removes `TELEGRAM_BOT_TOKEN`
+from `process.env` after reading it, so the Claude CLI and its Bash tool no
+longer inherit it.
 
 **What we don't do:** Avoid using tokens in `fetch()` URLs.
 
@@ -79,13 +84,21 @@ This is Telegram's standard API design. Grammy's higher-level download methods
 internally use the same URL pattern.
 
 **Exposure vectors:**
-- Process environment dumps (`process.env` readable by Claude via Bash)
+- The `.env` file, readable by Claude via Bash (bypass permissions)
+- The bot process's start environment: if a wrapper exports `.env` before
+  starting the bot, `ps eww <pid>` shows the environment the process was started
+  with, which the `delete` in `config.ts` does not change. Claude's Bash runs as
+  the same user and can read it.
+- `Bun.spawn` without an `env` option (ffmpeg, whisper in `src/utils.ts`) still
+  passes the start environment on; neither program prints it.
 - Network-level logging (HTTP proxies, monitors)
-- Error stack traces (mitigated by error message sanitization)
+- Output written with `process.stderr.write` directly bypasses the console
+  redaction (not used in `src/`)
 
-**Mitigation:** The `.env` file and `process.env` are readable by Claude by
-design (bypass permissions). Token confidentiality depends on the safety prompt
-and the user allowlist.
+**Mitigation:** The Claude subprocess no longer has the token in its
+environment, but `.env` and `ps eww` remain reachable from Bash. Token
+confidentiality therefore still depends on the safety prompt and the user
+allowlist.
 
 ### 4. Sub-Agents Inherit Bypass Permissions (Audit: not numbered)
 

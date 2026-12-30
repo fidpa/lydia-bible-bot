@@ -49,7 +49,24 @@ Users, und umgekehrt, denn es ist dieselbe Session.
 
 Sessions werden in `~/.lydia-bibel-bot/sessions.json` gespeichert und
 koennen nach einem Bot-Neustart mit `/resume` wiederhergestellt werden.
-Es werden maximal 5 Sessions pro User aufbewahrt.
+Es werden maximal 5 Sessions aufbewahrt, alle User zusammen.
+
+## Transkripte auf der Platte
+
+`sessions.json` enthält nur Kennung, Titel und Telegram-ID. Den Wortlaut jeder
+Unterhaltung schreibt Claude Code selbst mit, nach
+`~/.claude/projects/<Arbeitsverzeichnis>/<Session-ID>.jsonl`. Der Name des
+Ordners ist `CLAUDE_WORKING_DIR` mit `-` statt `/`. Auch Terminal-Sitzungen aus
+demselben Verzeichnis landen dort.
+
+- **Frist:** Claude Code löscht Transkripte nach 30 Tagen. Eine andere Frist
+  setzt `cleanupPeriodDays` in `~/.claude/settings.json`, sie gilt dann für alle
+  Projekte des Nutzers. Wer sie ändert, passt `datenschutz.md` an.
+- **`/new` löscht nichts.** Es beendet nur die Unterhaltung.
+- **Auskunft und Löschung:** Im Transkript steht keine Telegram-ID. Solange die
+  Session in `sessions.json` steht, ordnet deren `user_id` sie zu, danach
+  helfen nur Zeitpunkt und Text aus dem Audit-Log. Gelöscht wird die `.jsonl`
+  von Hand, samt einem gleichnamigen Ordner daneben, falls es ihn gibt.
 
 ## Claude-Authentifizierung
 

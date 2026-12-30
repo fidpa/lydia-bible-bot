@@ -18,6 +18,7 @@ import {
   transcribeVoice,
   startTypingIndicator,
 } from "../utils";
+import { handleProcessingError } from "./media-group";
 import { StreamingState, createStatusCallback } from "./streaming";
 
 /**
@@ -66,8 +67,8 @@ export async function handleVoice(ctx: Context): Promise<void> {
 
   const session = getSession(userId);
 
-  // 4. Mark processing started (allows /stop to work during transcription/classification)
-  const stopProcessing = session.startProcessing();
+  // 4. Mark processing started (allows /stop to work during download and transcription)
+  const run = session.startProcessing();
 
   // 5. Start typing indicator for transcription
   const typing = startTypingIndicator(ctx);
@@ -83,7 +84,8 @@ export async function handleVoice(ctx: Context): Promise<void> {
 
     // Download the file
     const downloadRes = await fetch(
-      `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`
+      `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`,
+      { signal: run.signal }
     );
     const buffer = await downloadRes.arrayBuffer();
     await Bun.write(voicePath, buffer);
@@ -91,14 +93,14 @@ export async function handleVoice(ctx: Context): Promise<void> {
     // 7. Transcribe
     const statusMsg = await ctx.reply("🎤 Höre zu...");
 
-    const transcript = await transcribeVoice(voicePath);
+    const transcript = await transcribeVoice(voicePath, run.signal);
+    run.signal.throwIfAborted();
     if (!transcript) {
       await ctx.api.editMessageText(
         chatId,
         statusMsg.message_id,
         "❌ Ich konnte die Sprachnachricht leider nicht verstehen."
       );
-      stopProcessing();
       return;
     }
 
@@ -131,6 +133,7 @@ export async function handleVoice(ctx: Context): Promise<void> {
       username,
       userId,
       statusCallback,
+      run.signal,
       chatId,
       ctx
     );
@@ -138,20 +141,9 @@ export async function handleVoice(ctx: Context): Promise<void> {
     // 12. Audit log
     await auditLog(userId, username, "VOICE", transcript, claudeResponse);
   } catch (error) {
-    console.error("Error processing voice:", error);
-
-    if (String(error).includes("abort") || String(error).includes("cancel")) {
-      // Only show "Query stopped" if it was an explicit stop, not an interrupt from a new message
-      const wasInterrupt = session.consumeInterruptFlag();
-      if (!wasInterrupt) {
-        await ctx.reply("🛑 Abgebrochen.");
-      }
-    } else {
-      console.error("Voice handler error:", error);
-      await ctx.reply("❌ Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
-    }
+    await handleProcessingError(ctx, error, [], run.signal);
   } finally {
-    stopProcessing();
+    run.finish();
     typing.stop();
 
     // Clean up voice file

@@ -64,6 +64,22 @@ for (const level of ["log", "info", "warn", "error", "debug"] as const) {
   console[level] = (...args: unknown[]) => original(...args.map(redactLogArg));
 }
 
+/**
+ * Bun prints uncaught errors itself, past the console wrapper above, including
+ * the nested fetch error and its `path` with the bot token. This happens when
+ * bot.api.getMe() fails at startup (top-level await in index.ts, e.g. Telegram
+ * unreachable). Route them through console.error and keep Bun's exit code 1,
+ * so a supervisor with a restart policy restarts the bot as before.
+ */
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception:", err);
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection:", reason);
+  process.exit(1);
+});
+
 // ============== Audit Logging ==============
 
 async function writeAuditLog(event: AuditEvent): Promise<void> {
@@ -194,7 +210,10 @@ const WHISPER_TIMEOUT_MS = 120_000;
  * Convert audio to 16kHz mono WAV for whisper-cli compatibility.
  * whisper-cli cannot decode OGG/Opus (Telegram voice format) directly.
  */
-async function convertToWav(inputPath: string): Promise<string | null> {
+async function convertToWav(
+  inputPath: string,
+  signal: AbortSignal
+): Promise<string | null> {
   const hasExtension = /\.[^.]+$/.test(inputPath);
   const wavPath = hasExtension
     ? inputPath.replace(/\.[^.]+$/, ".wav")
@@ -202,7 +221,7 @@ async function convertToWav(inputPath: string): Promise<string | null> {
   try {
     const proc = Bun.spawn(
       ["ffmpeg", "-loglevel", "error", "-i", inputPath, "-ar", "16000", "-ac", "1", "-y", wavPath],
-      { stdout: "pipe", stderr: "pipe" }
+      { stdout: "pipe", stderr: "pipe", signal }
     );
     const exitCode = await proc.exited;
     if (exitCode !== 0) {
@@ -221,12 +240,15 @@ async function convertToWav(inputPath: string): Promise<string | null> {
  * Transcribe audio locally using whisper-cli (whisper.cpp).
  * German-tuned GGML model. Converts non-WAV to WAV first via ffmpeg.
  */
-async function transcribeLocal(filePath: string): Promise<string | null> {
+async function transcribeLocal(
+  filePath: string,
+  signal: AbortSignal
+): Promise<string | null> {
   let wavPath: string | null = null;
 
   try {
     // Convert to WAV if not already WAV
-    const inputPath = filePath.endsWith(".wav") ? filePath : await convertToWav(filePath);
+    const inputPath = filePath.endsWith(".wav") ? filePath : await convertToWav(filePath, signal);
     if (!inputPath) {
       console.error("Failed to convert audio to WAV");
       return null;
@@ -247,6 +269,7 @@ async function transcribeLocal(filePath: string): Promise<string | null> {
       {
         stdout: "pipe",
         stderr: "pipe",
+        signal,
       }
     );
 
@@ -297,16 +320,18 @@ async function transcribeLocal(filePath: string): Promise<string | null> {
 
 /**
  * Transcribe audio file using local whisper-cli.
- * Returns transcript text or null on failure/disabled.
+ * Returns transcript text or null on failure/disabled. An aborted signal ends
+ * the programs, the caller has to check it before it reports a failure.
  */
 export async function transcribeVoice(
-  filePath: string
+  filePath: string,
+  signal: AbortSignal
 ): Promise<string | null> {
   if (!TRANSCRIPTION_AVAILABLE) {
     return null;
   }
 
-  return transcribeLocal(filePath);
+  return transcribeLocal(filePath, signal);
 }
 
 // ============== Typing Indicator ==============
@@ -345,9 +370,7 @@ export function startTypingIndicator(ctx: Context): TypingController {
 let sessionModule: {
   getSession: (userId: number) => {
     isRunning: boolean;
-    stop: () => Promise<"stopped" | "pending" | false>;
-    markInterrupt: () => void;
-    clearStopRequested: () => void;
+    stop: (reason: "interrupt") => void;
   };
 } | null = null;
 
@@ -366,11 +389,9 @@ export async function checkInterrupt(text: string, userId: number): Promise<stri
 
   if (session.isRunning) {
     console.log("! prefix - interrupting current query");
-    session.markInterrupt();
-    await session.stop();
+    session.stop("interrupt");
+    // Let the old query wind down, both resume the same Claude session
     await Bun.sleep(100);
-    // Clear stopRequested so the new message can proceed
-    session.clearStopRequested();
   }
 
   return strippedText;

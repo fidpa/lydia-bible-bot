@@ -7,6 +7,7 @@
     "start": "bun run src/index.ts",
     "dev": "bun --watch run src/index.ts",
     "typecheck": "bun run --bun tsc --noEmit",
+    "test": "bun test",
     "export-chat": "bun run scripts/export-chat.ts"
   },
   "devDependencies": {
@@ -14,7 +15,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.345",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.352",
     "@grammyjs/runner": "^2.0.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "grammy": "^1.48.0",

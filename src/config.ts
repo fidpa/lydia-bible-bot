@@ -34,6 +34,11 @@ process.env.PATH = pathParts.join(":");
 // ============== Core Configuration ==============
 
 export const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
+// Read once, then remove it from the environment. Child processes inherit
+// process.env: the Claude CLI and with it its Bash tool, which runs under
+// bypassPermissions and could print the token on a user's request, as well as
+// ffmpeg and whisper. None of them needs it.
+delete process.env.TELEGRAM_BOT_TOKEN;
 export const ALLOWED_USERS: number[] = (
   process.env.TELEGRAM_ALLOWED_USERS || ""
 )
@@ -224,7 +229,8 @@ export const BLOCKED_PATTERNS = [
   "wget.*etc/passwd",
 ];
 
-// Query timeout (3 minutes)
+// How long a request to Claude may go without progress before it is ended. Not a
+// limit on the whole request: a long answer with many lookups keeps running.
 export const QUERY_TIMEOUT_MS = 180_000;
 
 // ============== Voice Transcription ==============

@@ -18,7 +18,10 @@ const MAX_VIDEO_SIZE = 50 * 1024 * 1024;
 /**
  * Download a video and return the local path.
  */
-async function downloadVideo(ctx: Context): Promise<string> {
+async function downloadVideo(
+  ctx: Context,
+  signal: AbortSignal
+): Promise<string> {
   const video = ctx.message?.video || ctx.message?.video_note;
   if (!video) {
     throw new Error("No video in message");
@@ -33,7 +36,8 @@ async function downloadVideo(ctx: Context): Promise<string> {
 
   // Download
   const response = await fetch(
-    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`
+    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`,
+    { signal }
   );
   const buffer = await response.arrayBuffer();
   await Bun.write(videoPath, buffer);
@@ -86,12 +90,19 @@ export async function handleVideo(ctx: Context): Promise<void> {
   console.log(`Received video from @${username}`);
 
   // 4. Download video
+  const session = getSession(userId);
   let videoPath: string;
   const statusMsg = await ctx.reply("📹 Lade das Video...");
+  const run = session.startProcessing();
 
   try {
-    videoPath = await downloadVideo(ctx);
+    videoPath = await downloadVideo(ctx, run.signal);
   } catch (error) {
+    run.finish();
+    if (run.signal.aborted) {
+      await handleProcessingError(ctx, error, [statusMsg], run.signal);
+      return;
+    }
     console.error("Failed to download video:", error);
     await ctx.api.editMessageText(
       chatId,
@@ -102,8 +113,6 @@ export async function handleVideo(ctx: Context): Promise<void> {
   }
 
   // 5. Process video
-  const session = getSession(userId);
-  const stopProcessing = session.startProcessing();
   const typing = startTypingIndicator(ctx);
 
   try {
@@ -136,6 +145,7 @@ export async function handleVideo(ctx: Context): Promise<void> {
       username,
       userId,
       statusCallback,
+      run.signal,
       chatId,
       ctx
     );
@@ -158,9 +168,9 @@ export async function handleVideo(ctx: Context): Promise<void> {
       // Ignore
     }
 
-    await handleProcessingError(ctx, error, []);
+    await handleProcessingError(ctx, error, [], run.signal);
   } finally {
-    stopProcessing();
+    run.finish();
     typing.stop();
 
     // Note: We don't delete the video file immediately because video-processing

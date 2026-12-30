@@ -42,6 +42,7 @@ lydia-bible-bot/
 │   ├── session.ts     # Claude Agent SDK session management
 │   └── ...
 ├── ask_user_mcp/      # MCP server for Telegram inline keyboards
+├── test/              # Tests, with stand-ins for Telegram and the Claude CLI
 ├── docs/              # Documentation (security, privacy, sessions)
 └── CLAUDE.md          # Theological system prompt
 ```
@@ -75,9 +76,10 @@ Feature requests are welcome. Please provide:
 
 2. **Make your changes** following the coding standards below
 
-3. **Run type checking**:
+3. **Run type checking and the tests**:
    ```bash
    bun run typecheck
+   bun run test
    ```
 
 4. **Commit your changes** with a conventional commit message:

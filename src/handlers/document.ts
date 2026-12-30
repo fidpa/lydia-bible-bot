@@ -6,7 +6,7 @@
  */
 
 import type { Context } from "grammy";
-import { getSession } from "../session";
+import { getSession, QueryTimeoutError } from "../session";
 import { ALLOWED_USERS, TEMP_DIR } from "../config";
 import {
   isAuthorized,
@@ -75,7 +75,10 @@ const documentBuffer = createMediaGroupBuffer({
 /**
  * Download a document and return the local path.
  */
-async function downloadDocument(ctx: Context): Promise<string> {
+async function downloadDocument(
+  ctx: Context,
+  signal: AbortSignal
+): Promise<string> {
   const doc = ctx.message?.document;
   if (!doc) {
     throw new Error("No document in message");
@@ -93,7 +96,8 @@ async function downloadDocument(ctx: Context): Promise<string> {
 
   // Download
   const response = await fetch(
-    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`
+    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`,
+    { signal }
   );
   const buffer = await response.arrayBuffer();
   await Bun.write(docPath, buffer);
@@ -266,10 +270,10 @@ async function processArchive(
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ): Promise<void> {
   const session = getSession(userId);
-  const stopProcessing = session.startProcessing();
   const typing = startTypingIndicator(ctx);
 
   // Show extraction progress
@@ -322,6 +326,7 @@ async function processArchive(
       username,
       userId,
       statusCallback,
+      signal,
       chatId,
       ctx
     );
@@ -351,10 +356,13 @@ async function processArchive(
     } catch {
       // Ignore
     }
+    if (signal.aborted || error instanceof QueryTimeoutError) {
+      await handleProcessingError(ctx, error, [], signal);
+      return;
+    }
     console.error("Archive processing error detail:", error);
     await ctx.reply("❌ Archiv konnte nicht verarbeitet werden.");
   } finally {
-    stopProcessing();
     typing.stop();
   }
 }
@@ -368,11 +376,10 @@ async function processDocuments(
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ): Promise<void> {
   const session = getSession(userId);
-  // Mark processing started
-  const stopProcessing = session.startProcessing();
 
   // Build prompt with content delimiters (SEC-001)
   let prompt: string;
@@ -416,6 +423,7 @@ async function processDocuments(
       username,
       userId,
       statusCallback,
+      signal,
       chatId,
       ctx
     );
@@ -428,9 +436,8 @@ async function processDocuments(
       response
     );
   } catch (error) {
-    await handleProcessingError(ctx, error, state.toolMessages);
+    await handleProcessingError(ctx, error, state.toolMessages, signal);
   } finally {
-    stopProcessing();
     typing.stop();
   }
 }
@@ -444,7 +451,8 @@ async function processDocumentPaths(
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ): Promise<void> {
   // Extract text from all documents
   const documents: Array<{ path: string; name: string; content: string }> = [];
@@ -464,7 +472,15 @@ async function processDocumentPaths(
     return;
   }
 
-  await processDocuments(ctx, documents, caption, userId, username, chatId);
+  await processDocuments(
+    ctx,
+    documents,
+    caption,
+    userId,
+    username,
+    chatId,
+    signal
+  );
 }
 
 /**
@@ -511,113 +527,136 @@ export async function handleDocument(ctx: Context): Promise<void> {
     TEXT_EXTENSIONS.includes(extension) || doc.mime_type?.startsWith("text/");
   const isArchiveFile = isArchive(fileName);
 
-  // Check if it's an audio file sent as a document
-  if (!isPdf && !isText && !isArchiveFile && isAudioFile(fileName, doc.mime_type)) {
-    console.log(`Received audio document: ${fileName} from @${username}`);
-
-    // Rate limit check
-    const [allowed, retryAfter] = rateLimiter.check(userId);
-    if (!allowed) {
-      await auditLogRateLimit(userId, username, retryAfter!);
-      await ctx.reply(
-        `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
-      );
-      return;
-    }
-
-    // Download and process as audio
-    let docPath: string;
-    try {
-      docPath = await downloadDocument(ctx);
-    } catch (error) {
-      console.error("Failed to download audio document:", error);
-      await ctx.reply("❌ Die Audiodatei konnte leider nicht geladen werden.");
-      return;
-    }
-
-    await processAudioFile(ctx, docPath, ctx.message?.caption, userId, username, chatId);
-    return;
-  }
-
-  if (!isPdf && !isText && !isArchiveFile) {
-    await ctx.reply(
-      `❌ Dieses Dateiformat (${extension || doc.mime_type}) kann ich leider nicht verarbeiten.`
-    );
-    return;
-  }
-
-  // 4. Download document
-  let docPath: string;
+  const run = getSession(userId).startProcessing();
   try {
-    docPath = await downloadDocument(ctx);
-  } catch (error) {
-    console.error("Failed to download document:", error);
-    await ctx.reply("❌ Das Dokument konnte leider nicht geladen werden.");
-    return;
-  }
+    // Check if it's an audio file sent as a document
+    if (!isPdf && !isText && !isArchiveFile && isAudioFile(fileName, doc.mime_type)) {
+      console.log(`Received audio document: ${fileName} from @${username}`);
 
-  // 5. Archive files - process separately (no media group support)
-  if (isArchiveFile) {
-    console.log(`Received archive: ${fileName} from @${username}`);
-    const [allowed, retryAfter] = rateLimiter.check(userId);
-    if (!allowed) {
-      await auditLogRateLimit(userId, username, retryAfter!);
-      await ctx.reply(
-        `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
-      );
-      return;
-    }
+      // Rate limit check
+      const [allowed, retryAfter] = rateLimiter.check(userId);
+      if (!allowed) {
+        await auditLogRateLimit(userId, username, retryAfter!);
+        await ctx.reply(
+          `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
+        );
+        return;
+      }
 
-    await processArchive(
-      ctx,
-      docPath,
-      fileName,
-      ctx.message?.caption,
-      userId,
-      username,
-      chatId
-    );
-    return;
-  }
+      // Download and process as audio
+      let docPath: string;
+      try {
+        docPath = await downloadDocument(ctx, run.signal);
+      } catch (error) {
+        if (run.signal.aborted) {
+          await handleProcessingError(ctx, error, [], run.signal);
+          return;
+        }
+        console.error("Failed to download audio document:", error);
+        await ctx.reply("❌ Die Audiodatei konnte leider nicht geladen werden.");
+        return;
+      }
 
-  // 6. Single document - process immediately
-  if (!mediaGroupId) {
-    console.log(`Received document: ${fileName} from @${username}`);
-    // Rate limit
-    const [allowed, retryAfter] = rateLimiter.check(userId);
-    if (!allowed) {
-      await auditLogRateLimit(userId, username, retryAfter!);
-      await ctx.reply(
-        `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
-      );
-      return;
-    }
-
-    try {
-      const content = await extractText(docPath, doc.mime_type);
-      await processDocuments(
+      await processAudioFile(
         ctx,
-        [{ path: docPath, name: fileName, content }],
+        docPath,
         ctx.message?.caption,
         userId,
         username,
-        chatId
+        chatId,
+        run.signal
       );
-    } catch (error) {
-      console.error("Failed to extract document:", error);
-      console.error("Document processing error detail:", error);
-      await ctx.reply("❌ Dokument konnte nicht verarbeitet werden.");
+      return;
     }
-    return;
-  }
 
-  // 7. Media group - buffer with timeout
-  await documentBuffer.addToGroup(
-    mediaGroupId,
-    docPath,
-    ctx,
-    userId,
-    username,
-    processDocumentPaths
-  );
+    if (!isPdf && !isText && !isArchiveFile) {
+      await ctx.reply(
+        `❌ Dieses Dateiformat (${extension || doc.mime_type}) kann ich leider nicht verarbeiten.`
+      );
+      return;
+    }
+
+    // 4. Download document
+    let docPath: string;
+    try {
+      docPath = await downloadDocument(ctx, run.signal);
+    } catch (error) {
+      if (run.signal.aborted) {
+        await handleProcessingError(ctx, error, [], run.signal);
+        return;
+      }
+      console.error("Failed to download document:", error);
+      await ctx.reply("❌ Das Dokument konnte leider nicht geladen werden.");
+      return;
+    }
+
+    // 5. Archive files - process separately (no media group support)
+    if (isArchiveFile) {
+      console.log(`Received archive: ${fileName} from @${username}`);
+      const [allowed, retryAfter] = rateLimiter.check(userId);
+      if (!allowed) {
+        await auditLogRateLimit(userId, username, retryAfter!);
+        await ctx.reply(
+          `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
+        );
+        return;
+      }
+
+      await processArchive(
+        ctx,
+        docPath,
+        fileName,
+        ctx.message?.caption,
+        userId,
+        username,
+        chatId,
+        run.signal
+      );
+      return;
+    }
+
+    // 6. Single document - process immediately
+    if (!mediaGroupId) {
+      console.log(`Received document: ${fileName} from @${username}`);
+      // Rate limit
+      const [allowed, retryAfter] = rateLimiter.check(userId);
+      if (!allowed) {
+        await auditLogRateLimit(userId, username, retryAfter!);
+        await ctx.reply(
+          `⏳ Einen Moment bitte... (${retryAfter!.toFixed(1)} Sek.)`
+        );
+        return;
+      }
+
+      try {
+        const content = await extractText(docPath, doc.mime_type);
+        await processDocuments(
+          ctx,
+          [{ path: docPath, name: fileName, content }],
+          ctx.message?.caption,
+          userId,
+          username,
+          chatId,
+          run.signal
+        );
+      } catch (error) {
+        console.error("Failed to extract document:", error);
+        console.error("Document processing error detail:", error);
+        await ctx.reply("❌ Dokument konnte nicht verarbeitet werden.");
+      }
+      return;
+    }
+
+    // 7. Media group - buffer with timeout
+    await documentBuffer.addToGroup(
+      mediaGroupId,
+      docPath,
+      ctx,
+      userId,
+      username,
+      processDocumentPaths
+    );
+  } finally {
+    run.finish();
+  }
 }

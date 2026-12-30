@@ -26,7 +26,7 @@ Running an AI assistant in a Telegram group requires more than just connecting a
 - **Session Management**: Per-chat sessions with persistence, `/new`, `/stop`, `/resume` commands
 - **Exact Bible Quotes**: Verse text comes from the hosted [bibelstudium-mcp](https://github.com/fidpa/bibelstudium-mcp) endpoint, never from memory; beyond the verse text it also serves the Hebrew and Greek original with morphology, concordance, cross-references, full-text search and textual-variant comparison
 - **MCP Integration**: Extensible via Model Context Protocol servers (Bible tools over HTTP, ask-user inline keyboard, custom tools)
-- **GDPR Documentation**: Privacy notice for German Telegram groups (see [docs/datenschutz.md](docs/datenschutz.md))
+- **GDPR Documentation**: Privacy notice template for German Telegram groups, to be completed for your Claude account (see [docs/datenschutz.md](docs/datenschutz.md))
 - **EU AI Act Compliance**: Mandatory AI transparency disclosure in system prompt
 
 ## Known Limitations
@@ -77,11 +77,11 @@ bun run start
 |---------|-------------|
 | `/start` | Welcome message |
 | `/new` | Start a new conversation (clears session) |
-| `/stop` | Stop the current Claude session |
+| `/stop` | Stop the current request, also during a download or transcription |
 | `/status` | Show session info and rate limit status |
 | `/resume` | Resume previous conversation |
 | `/restart` | Restart the bot process |
-| `/retry` | Retry the last failed message |
+| `/retry` | Send the last text message again |
 | `/voice` | Activate voice processing in groups (5min window) |
 
 ## Configuration
@@ -195,6 +195,7 @@ lydia-bible-bot/
 ├── ask_user_mcp/          # MCP server for interactive Telegram buttons
 ├── scripts/
 │   └── export-chat.ts     # Export a chat transcript to Markdown/Word/PDF
+├── test/                  # Tests, with stand-ins for Telegram and the Claude CLI
 ├── docs/
 │   ├── security-limitations.md  # Architectural security analysis
 │   ├── datenschutz.md           # GDPR privacy notice (German)

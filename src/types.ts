@@ -4,6 +4,7 @@
 
 import type { Context } from "grammy";
 import type { Message } from "grammy/types";
+import type { ProcessingRun } from "./session";
 
 // Status callback for streaming updates
 export type StatusCallback = (
@@ -77,6 +78,7 @@ export interface PendingMediaGroup {
   caption?: string;
   statusMsg?: Message;
   timeout: Timer;
+  run: ProcessingRun;
 }
 
 // Bot context with optional message

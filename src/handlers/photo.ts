@@ -22,7 +22,10 @@ const photoBuffer = createMediaGroupBuffer({
 /**
  * Download a photo and return the local path.
  */
-async function downloadPhoto(ctx: Context): Promise<string> {
+async function downloadPhoto(
+  ctx: Context,
+  signal: AbortSignal
+): Promise<string> {
   const photos = ctx.message?.photo;
   if (!photos || photos.length === 0) {
     throw new Error("No photo in message");
@@ -37,7 +40,8 @@ async function downloadPhoto(ctx: Context): Promise<string> {
 
   // Download
   const response = await fetch(
-    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`
+    `https://api.telegram.org/file/bot${ctx.api.token}/${file.file_path}`,
+    { signal }
   );
   const buffer = await response.arrayBuffer();
   await Bun.write(photoPath, buffer);
@@ -54,11 +58,10 @@ async function processPhotos(
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ): Promise<void> {
   const session = getSession(userId);
-  // Mark processing started
-  const stopProcessing = session.startProcessing();
 
   // Build prompt with content delimiters (SEC-001)
   let prompt: string;
@@ -94,15 +97,15 @@ async function processPhotos(
       username,
       userId,
       statusCallback,
+      signal,
       chatId,
       ctx
     );
 
     await auditLog(userId, username, "PHOTO", prompt, response);
   } catch (error) {
-    await handleProcessingError(ctx, error, state.toolMessages);
+    await handleProcessingError(ctx, error, state.toolMessages, signal);
   } finally {
-    stopProcessing();
     typing.stop();
   }
 }
@@ -148,58 +151,68 @@ export async function handlePhoto(ctx: Context): Promise<void> {
     statusMsg = await ctx.reply("📷 Schaue mir das Bild an...");
   }
 
-  // 3. Download photo
-  let photoPath: string;
+  const run = getSession(userId).startProcessing();
   try {
-    photoPath = await downloadPhoto(ctx);
-  } catch (error) {
-    console.error("Failed to download photo:", error);
-    if (statusMsg) {
-      try {
-        await ctx.api.editMessageText(
-          statusMsg.chat.id,
-          statusMsg.message_id,
-          "❌ Das Bild konnte leider nicht geladen werden."
-        );
-      } catch (editError) {
-        console.debug("Failed to edit status message:", editError);
+    // 3. Download photo
+    let photoPath: string;
+    try {
+      photoPath = await downloadPhoto(ctx, run.signal);
+    } catch (error) {
+      if (run.signal.aborted) {
+        await handleProcessingError(ctx, error, statusMsg ? [statusMsg] : [], run.signal);
+        return;
+      }
+      console.error("Failed to download photo:", error);
+      if (statusMsg) {
+        try {
+          await ctx.api.editMessageText(
+            statusMsg.chat.id,
+            statusMsg.message_id,
+            "❌ Das Bild konnte leider nicht geladen werden."
+          );
+        } catch (editError) {
+          console.debug("Failed to edit status message:", editError);
+          await ctx.reply("❌ Das Bild konnte leider nicht geladen werden.");
+        }
+      } else {
         await ctx.reply("❌ Das Bild konnte leider nicht geladen werden.");
       }
-    } else {
-      await ctx.reply("❌ Das Bild konnte leider nicht geladen werden.");
+      return;
     }
-    return;
-  }
 
-  // 4. Single photo - process immediately
-  if (!mediaGroupId && statusMsg) {
-    await processPhotos(
+    // 4. Single photo - process immediately
+    if (!mediaGroupId && statusMsg) {
+      await processPhotos(
+        ctx,
+        [photoPath],
+        ctx.message?.caption,
+        userId,
+        username,
+        chatId,
+        run.signal
+      );
+
+      // Clean up status message
+      try {
+        await ctx.api.deleteMessage(statusMsg.chat.id, statusMsg.message_id);
+      } catch (error) {
+        console.debug("Failed to delete status message:", error);
+      }
+      return;
+    }
+
+    // 5. Media group - buffer with timeout
+    if (!mediaGroupId) return; // TypeScript guard
+
+    await photoBuffer.addToGroup(
+      mediaGroupId,
+      photoPath,
       ctx,
-      [photoPath],
-      ctx.message?.caption,
       userId,
       username,
-      chatId
+      processPhotos
     );
-
-    // Clean up status message
-    try {
-      await ctx.api.deleteMessage(statusMsg.chat.id, statusMsg.message_id);
-    } catch (error) {
-      console.debug("Failed to delete status message:", error);
-    }
-    return;
+  } finally {
+    run.finish();
   }
-
-  // 5. Media group - buffer with timeout
-  if (!mediaGroupId) return; // TypeScript guard
-
-  await photoBuffer.addToGroup(
-    mediaGroupId,
-    photoPath,
-    ctx,
-    userId,
-    username,
-    processPhotos
-  );
 }

@@ -10,6 +10,7 @@ import { getSession } from "../session";
 import { ALLOWED_USERS } from "../config";
 import { isAuthorized } from "../security";
 import { auditLog, startTypingIndicator } from "../utils";
+import { handleProcessingError } from "./media-group";
 import { StreamingState, createStatusCallback } from "./streaming";
 
 /**
@@ -113,10 +114,13 @@ export async function handleCallback(ctx: Context): Promise<void> {
   // Interrupt any running query - button responses are always immediate
   if (session.isRunning) {
     console.log("Interrupting current query for button response");
-    await session.stop();
+    session.stop("interrupt");
     // Small delay to ensure clean interruption
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+
+  // Mark processing started
+  const run = session.startProcessing();
 
   // Start typing
   const typing = startTypingIndicator(ctx);
@@ -131,33 +135,16 @@ export async function handleCallback(ctx: Context): Promise<void> {
       username,
       userId,
       statusCallback,
+      run.signal,
       chatId,
       ctx
     );
 
     await auditLog(userId, username, "CALLBACK", message, response);
   } catch (error) {
-    console.error("Error processing callback:", error);
-
-    for (const toolMsg of state.toolMessages) {
-      try {
-        await ctx.api.deleteMessage(toolMsg.chat.id, toolMsg.message_id);
-      } catch (error) {
-        console.debug("Failed to delete tool message:", error);
-      }
-    }
-
-    if (String(error).includes("abort") || String(error).includes("cancel")) {
-      // Only show "Query stopped" if it was an explicit stop, not an interrupt from a new message
-      const wasInterrupt = session.consumeInterruptFlag();
-      if (!wasInterrupt) {
-        await ctx.reply("🛑 Abgebrochen.");
-      }
-    } else {
-      console.error("Callback error detail:", error);
-      await ctx.reply("❌ Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
-    }
+    await handleProcessingError(ctx, error, state.toolMessages, run.signal);
   } finally {
+    run.finish();
     typing.stop();
   }
 }
@@ -207,6 +194,7 @@ async function handleResumeCallback(
   const recapPrompt =
     "Please write a very concise recap of where we are in this conversation, to refresh my memory. Max 2-3 sentences.";
 
+  const run = session.startProcessing();
   const typing = startTypingIndicator(ctx);
   const state = new StreamingState();
   const statusCallback = createStatusCallback(ctx, state);
@@ -217,6 +205,7 @@ async function handleResumeCallback(
       username,
       userId,
       statusCallback,
+      run.signal,
       chatId,
       ctx
     );
@@ -224,6 +213,7 @@ async function handleResumeCallback(
     console.error("Error getting recap:", error);
     // Don't show error to user - session is still resumed, recap just failed
   } finally {
+    run.finish();
     typing.stop();
   }
 }

@@ -1,19 +1,50 @@
-# Datenschutzhinweis - Lydia Bible Bot
+# Datenschutzhinweis: Lydia Bible Bot
 
-## Kurzbeschreibung (fuer Telegram-Gruppenbeschreibung)
+Vorlage für Betreiber. Der Teil ab „Kurzbeschreibung“ richtet sich an die Nutzer
+des Bots und stimmt erst, wenn die Angaben aus der Tabelle eingesetzt sind. Die
+Vorlage ersetzt keine Rechtsberatung.
 
-> Bibelstudium trifft Sprachmodell (Sonnet 4.5). Bot reagiert auf
-> @lydia_bible_bot. Nachrichten an den Bot werden an Anthropic (Claude)
-> gesendet und nicht dauerhaft gespeichert. Nutzung freiwillig, Zugang nur
-> nach Freischaltung.
+## Vor dem Einsatz anpassen
 
-## Ausfuehrlicher Datenschutzhinweis (fuer Pinned Message)
+| Stelle | Wovon sie abhängt |
+|---|---|
+| `@BOTNAME` | Name des Bots bei Telegram |
+| `[FRIST BEI ANTHROPIC]` | Konto, mit dem der Bot läuft, siehe unten |
+| `[TRAINING]` | Konto, mit dem der Bot läuft, siehe unten |
+| Transkripte, 30 Tage | `cleanupPeriodDays` in `~/.claude/settings.json`, Voreinstellung 30 |
+| Protokoll, voller Wortlaut | `AUDIT_LOG_JSON=true` (Voreinstellung). Mit `false` werden Nachricht und Antwort nach 500 Zeichen gekürzt |
+
+Frist und Training nach den
+[Angaben von Anthropic](https://code.claude.com/docs/en/data-usage), gelesen am
+30.12.2026:
+
+| Konto | `[FRIST BEI ANTHROPIC]` | `[TRAINING]` |
+|---|---|---|
+| API-Schlüssel, Team oder Enterprise | in der Regel 30 Tage | Anthropic verwendet die Inhalte nicht zum Training seiner Modelle. (Gilt nicht, wenn der Kontoinhaber dem ausdrücklich zugestimmt hat.) |
+| Free, Pro, Max oder Ultra, Training in den Einstellungen aus | 30 Tage | Anthropic verwendet die Inhalte nicht zum Training seiner Modelle. |
+| Free, Pro, Max oder Ultra, Training in den Einstellungen an | 5 Jahre | Anthropic darf die Inhalte zum Training seiner Modelle verwenden. |
+
+Die Einstellung zum Training steht unter
+[claude.ai/settings/data-privacy-controls](https://claude.ai/settings/data-privacy-controls).
+Wo die Transkripte liegen und wie sie sich einem Nutzer zuordnen lassen, erklärt
+[sessions.md](sessions.md#transkripte-auf-der-platte).
+
+---
+
+## Kurzbeschreibung (für die Telegram-Gruppenbeschreibung, höchstens 255 Zeichen)
+
+> Bibelstudium trifft Sprachmodell (Claude). Bot reagiert auf @BOTNAME.
+> Nachrichten an den Bot gehen an Anthropic (USA) und werden dort
+> [FRIST BEI ANTHROPIC] gespeichert. Nutzung freiwillig, Zugang nur nach
+> Freischaltung.
+
+## Ausführlicher Datenschutzhinweis
 
 ### Was ist dieser Bot?
 
-Lydia ist ein KI-gestuetzter Bibelstudien-Assistent, der auf dem Sprachmodell
-Claude (Anthropic, Sonnet 4.5) basiert. Er antwortet nur, wenn er direkt
-angesprochen wird (@lydia_bible_bot oder Reply auf seine Nachrichten).
+Lydia ist ein KI-gestützter Bibelstudien-Assistent, der auf dem Sprachmodell
+Claude (Anthropic) basiert. In Gruppen antwortet er nur, wenn er direkt
+angesprochen wird (@BOTNAME oder Antwort auf seine Nachrichten).
 
 ### Verantwortlicher
 
@@ -23,101 +54,92 @@ wende dich direkt an den Admin dieser Gruppe.
 ### Welche Daten werden verarbeitet?
 
 Wenn du dem Bot eine Nachricht schickst:
-- **Nachrichteninhalt** - dein Text, Sprachnachricht oder Bild
-- **Telegram-ID und Username** - zur Zuordnung und Zugriffskontrolle
-- **Zeitstempel** - wann die Nachricht gesendet wurde
 
-Nachrichten, die den Bot NICHT erwaehnen (@mention oder Reply), werden vom
-Bot vollstaendig ignoriert und nicht verarbeitet.
+- **Nachrichteninhalt**: dein Text, deine Sprachnachricht, dein Bild, Video oder
+  Dokument
+- **Telegram-ID und Username**: zur Zuordnung und Zugriffskontrolle
+- **Zeitstempel**: wann die Nachricht gesendet wurde
+
+Gruppennachrichten, die den Bot nicht ansprechen, ignoriert er. Sie werden nicht
+gespeichert und nicht weitergegeben.
 
 ### Wohin gehen die Daten?
 
-- **Anthropic (USA)** - Nachrichteninhalte werden an Anthropic's Claude API
-  gesendet. Anthropic verarbeitet diese gemaess ihrer
-  [Datenschutzrichtlinie](https://www.anthropic.com/privacy).
-  Anthropic speichert API-Anfragen nicht fuer Trainingszwecke.
-- **Bibelserver (mcp.bibelstudium-mcp.de)** - Fuer exakte Bibelzitate fragt der
-  Bot einen Bibel-Server desselben Betreibers ab. Uebertragen wird nur, was das
-  jeweilige Werkzeug braucht: eine Stellenangabe, ein griechisches oder
-  hebraeisches Wort oder eine gesuchte Wortfolge. Dein vollstaendiger
-  Nachrichtentext, dein Name und deine Telegram-ID gehen dabei nicht mit. Der
-  Dienst protokolliert die einzelnen Abrufe nicht; der vorgelagerte
-  Cloudflare-Tunnel erfasst technische Verbindungsdaten des anfragenden
-  Servers, nicht deine.
-- **Sprachnachrichten** - werden lokal auf dem Server des Betreibers
-  transkribiert (whisper.cpp). Audio-Daten verlassen nicht das lokale Netzwerk.
-- **Lokaler Server** - Ein Audit-Log auf dem Server des Betreibers erfasst
-  Interaktionen (Telegram-ID, Zeitstempel, gekuerzter Nachrichteninhalt).
+- **Anthropic (USA)**: Deine Nachrichten gehen an Anthropic, das Unternehmen
+  hinter Claude. [TRAINING]
+- **Bibelserver (mcp.bibelstudium-mcp.de)**: Für exakte Bibelzitate fragt der Bot
+  den öffentlichen Bibelserver des Projekts bibelstudium-mcp ab. Übertragen wird
+  nur, was das jeweilige Werkzeug braucht: eine Stellenangabe, ein griechisches
+  oder hebräisches Wort oder eine gesuchte Wortfolge. Dein vollständiger
+  Nachrichtentext, dein Name und deine Telegram-ID gehen dabei nicht mit.
+- **Sprachnachrichten**: Sie werden auf dem Rechner des Betreibers in Text
+  umgewandelt (whisper.cpp). Die Aufnahme selbst geht an niemanden weiter, der
+  Text geht wie jede andere Nachricht an Anthropic.
+- **Protokoll auf dem Rechner des Betreibers**: Es enthält Telegram-ID, Username,
+  Zeitstempel, deine Nachricht und die Antwort im vollen Wortlaut.
+- **Transkripte auf dem Rechner des Betreibers**: Der Bot baut auf Claude Code
+  auf. Claude Code schreibt jede Unterhaltung mit dem Bot im Wortlaut mit, auch
+  den Inhalt gesendeter Dokumente.
 
 ### Wie lange werden Daten gespeichert?
 
-- **Anthropic**: Daten werden laut deren API-Richtlinien transient
-  verarbeitet und nicht dauerhaft gespeichert. Es gibt KEINE Moeglichkeit,
-  einzelne API-Anfragen nachtraeglich zu loeschen - die Daten sind nach
-  Verarbeitung nicht mehr abrufbar.
-- **Lokales Audit-Log**: Wird vom Betreiber verwaltet. Kann auf Anfrage
-  bereinigt werden.
-- **Session-Daten**: Maximal 5 Sessions werden lokal vorgehalten, aeltere
-  werden automatisch ueberschrieben.
-- **Telegram-Nachrichten**: Verbleiben auf Telegram-Servern gemaess deren
-  Nutzungsbedingungen. Darauf hat der Bot-Betreiber keinen Einfluss.
+- **Anthropic**: [FRIST BEI ANTHROPIC].
+- **Transkripte**: 30 Tage nach der letzten Nachricht der Unterhaltung. Der
+  Befehl `/new` beendet nur die Unterhaltung, das Transkript bleibt bis zum
+  Ablauf der Frist erhalten.
+- **Protokoll**: ohne feste Frist. Der Betreiber löscht Einträge auf Anfrage.
+- **Liste der letzten Unterhaltungen**: Kennung und Titel von höchstens fünf
+  Unterhaltungen, ältere werden automatisch überschrieben.
+- **Gesendete Dateien**: Sprachaufnahmen löscht der Bot nach der Umwandlung,
+  Bilder, Videos und Dokumente nach etwa 30 bis 40 Minuten.
+- **Telegram**: Nachrichten bleiben nach den Nutzungsbedingungen von Telegram auf
+  dessen Servern. Darauf hat der Betreiber keinen Einfluss.
 
 ### Deine Rechte
 
 Du kannst jederzeit:
-- **Auskunft verlangen** - welche Daten lokal ueber dich gespeichert sind
-  (Audit-Log, Sessions)
-- **Lokale Loeschung verlangen** - Entfernung deiner Eintraege aus dem
-  Audit-Log und den Session-Daten
-- **Widerspruch einlegen** - deine Telegram-ID wird aus der Freischaltliste
-  entfernt, sodass keine zukuenftigen Daten verarbeitet werden
-- **Den Bot nicht nutzen** - der Bot reagiert nur auf direkte Ansprache,
-  deine normalen Gruppennachrichten werden nicht verarbeitet
 
-**Wichtig:** Bereits an Anthropic gesendete Nachrichten koennen nicht
-nachtraeglich geloescht werden, da die API Daten nicht persistent pro
-Nutzer speichert und kein Loeschmechanismus existiert. Die Daten werden
-transient verarbeitet und sind danach nicht mehr zugreifbar.
-Sprachnachrichten werden ausschliesslich lokal verarbeitet und nicht
-an Drittanbieter weitergegeben.
+- **Auskunft verlangen**, welche Daten auf dem Rechner des Betreibers über dich
+  gespeichert sind (Protokoll, Transkripte, Liste der Unterhaltungen)
+- **Löschung verlangen**, und zwar deiner Einträge im Protokoll und in der Liste
+  sowie der Transkripte deiner Unterhaltungen
+- **Widerspruch einlegen**. Deine Telegram-ID wird dann aus der Freischaltliste
+  entfernt, sodass keine weiteren Daten verarbeitet werden
+- **den Bot nicht nutzen**. Er reagiert in der Gruppe nur auf direkte Ansprache
 
-Wende dich fuer Anfragen an den Gruppenadministrator.
+Was schon an Anthropic gesendet wurde, kann der Betreiber auf seinem Rechner
+nicht löschen. Dort gilt die Frist oben.
+
+Wende dich für Anfragen an den Gruppenadministrator.
 
 ### Freiwilligkeit
 
-Die Nutzung des Bots ist vollstaendig freiwillig. Du kannst die Gruppe
-nutzen, ohne jemals mit dem Bot zu interagieren. Der Bot liest keine
-Nachrichten mit, die nicht an ihn gerichtet sind.
+Die Nutzung des Bots ist freiwillig. Du kannst die Gruppe nutzen, ohne jemals mit
+dem Bot zu schreiben.
 
-### Aenderungen
+### Änderungen
 
-Bei wesentlichen Aenderungen an der Datenverarbeitung wird die Gruppe
-informiert.
+Bei wesentlichen Änderungen an der Datenverarbeitung wird die Gruppe informiert.
 
 ---
 
-## Pinned Message (zum Kopieren)
+## Text zum Anheften (zum Kopieren)
 
 ```
-Datenschutzhinweis - @lydia_bible_bot
+Datenschutzhinweis zu @BOTNAME
 
-Dieser Bot ist ein KI-Assistent (Claude/Anthropic, Sonnet 4.5) fuer Bibelstudium.
+Dieser Bot ist ein KI-Assistent (Claude von Anthropic) für Bibelstudium.
 
 Was passiert mit euren Daten?
-- Nur Nachrichten an den Bot (@mention oder Reply) werden verarbeitet
-- Normale Gruppennachrichten werden NICHT gelesen
-- Nachrichteninhalt wird an Anthropic (USA) gesendet und dort transient
-  verarbeitet (nicht dauerhaft gespeichert)
-- Sprachnachrichten werden lokal transkribiert (keine Weitergabe an Dritte)
-- Fuer Bibelzitate wird eine Stellenangabe an den Bibel-Server des Betreibers
-  (mcp.bibelstudium-mcp.de) geschickt, ohne Namen und ohne Telegram-ID
-- Interaktionen werden im lokalen Audit-Log erfasst
+- In der Gruppe verarbeitet der Bot nur Nachrichten, die ihn ansprechen (@Erwähnung oder Antwort). Alle anderen ignoriert er.
+- Eure Nachrichten an den Bot gehen an Anthropic (USA) und werden dort [FRIST BEI ANTHROPIC] gespeichert. [TRAINING]
+- Sprachnachrichten werden auf dem Rechner des Betreibers in Text umgewandelt. Die Aufnahme geht an niemanden weiter, nur der Text geht an Anthropic.
+- Für Bibelzitate fragt der Bot den öffentlichen Bibelserver mcp.bibelstudium-mcp.de ab, ohne Namen und ohne Telegram-ID.
+- Auf dem Rechner des Betreibers liegen ein Protokoll und ein Transkript im vollen Wortlaut. Das Transkript wird nach 30 Tagen gelöscht, das Protokoll auf Anfrage.
 
-Was kann geloescht werden?
-- Lokales Audit-Log und Session-Daten: Ja, auf Anfrage beim Gruppenadmin
-- Bereits an Anthropic gesendete Daten: Nein - diese werden transient
-  verarbeitet und sind danach nicht mehr zugreifbar
+Was kann gelöscht werden?
+- Protokoll und Transkripte: ja, auf Anfrage beim Gruppenadmin
+- Schon an Anthropic gesendete Nachrichten: nicht durch den Gruppenadmin, dort gilt die genannte Frist
 
-Nutzung ist freiwillig. Ihr koennt die Gruppe nutzen, ohne den Bot
-anzusprechen. Bei Fragen: Gruppenadmin kontaktieren.
+Die Nutzung ist freiwillig. Ihr könnt die Gruppe nutzen, ohne den Bot anzusprechen. Bei Fragen wendet euch an den Gruppenadmin.
 ```

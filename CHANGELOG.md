@@ -7,6 +7,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30: Short answers arrive, /stop works, and sessions are isolated
+
+A session now loads only the MCP servers from `mcp-config.ts`, so a deployment
+that relied on servers from the user or project settings has to add them there.
+There are no new or removed environment variables. A deployment picks up the
+changes on the next restart, after `bun install`.
+
+### Security
+
+- **Startup errors no longer print the bot token.** The console redaction from
+  1.5.11 does not reach errors that Bun prints itself. When `bot.api.getMe()`
+  fails at startup (the top-level `await` in `src/index.ts`, for example with
+  Telegram unreachable), Bun writes the nested fetch error with its `path`, and
+  with it the token, straight to stderr. `src/utils.ts` now routes
+  `uncaughtException` and `unhandledRejection` through `console.error` and ends
+  the process with exit code 1 as before, so a supervisor with a restart policy
+  keeps restarting the bot. Measured with the real grammY client against an
+  unreachable port and a dummy token: 1 token-shaped string in the output on
+  1.5.11, 0 now, exit code 1 in both cases
+- **The Claude subprocess no longer inherits the bot token.** `src/config.ts`
+  reads `TELEGRAM_BOT_TOKEN` once and deletes it from `process.env`. The Claude
+  CLI and its Bash tool inherit the environment, and under `bypassPermissions` a
+  group member could have had the agent print the token. Only `config.ts` reads
+  the variable. Measured: after loading `config.ts` the token is still read, and
+  a child process started with `child_process` does not see it. `Bun.spawn`
+  without an `env` option still passes on the original start environment (ffmpeg
+  and whisper in `utils.ts`, which print nothing of it), and the token stays
+  readable through `.env` and `ps eww` from the agent's Bash tool.
+  `docs/security-limitations.md` lists both
+- **A session loads only the MCP servers from `mcp-config.ts`.** The session
+  passes `strictMcpConfig: true`. Without it, `settingSources: ["user",
+  "project"]` also loads the MCP servers configured on the machine, and under
+  `bypassPermissions` any group member could make the agent call them. Measured
+  with `mcpServerStatus()` twelve seconds after the start of an SDK session with
+  an empty `mcpServers`, one run each: 3 servers connected without the option
+  (`chrome-devtools`, `etherpad`, `omnifocus` on the test machine), none with it.
+  A deployment that relied on MCP servers from the user or project settings
+  loses them; they belong in `mcp-config.ts`
+- **The session settings no longer show up in the process list.** The session
+  passes `settingsDelivery: "initialize"`, which sends `settings` over stdin
+  instead of the command line. Measured with `ps` seven seconds after the start
+  of a session: the setting appeared in the command line of 1 process without the
+  option, in none with it. With SDK 0.3.352 and an explicit
+  `pathToClaudeCodeExecutable`, which the bot sets whenever it finds an installed
+  `claude`, the SDK also prints the deprecation warning
+  `CLAUDE_SDK_SETTINGS_ARGV_DEPRECATED` without the option and none with it
+
+### Changed
+
+- **`@anthropic-ai/claude-agent-sdk` 0.3.345 -> 0.3.352** (published
+  2026-12-17), range `^0.3.352`. Newer releases up to 0.3.358 are on npm and not
+  part of this one. `bun.lock` changes by 11 insertions and 9 deletions.
+  `bun install --frozen-lockfile`, the type check and the bundle probe pass. The
+  type check also passes on 0.3.345 with the two new session options, so the bump
+  is not a requirement for them
+- **The bot has tests, and the CI runs them.** `bun run test` sends messages
+  through the handlers with the real grammY `Bot` and the real Agent SDK.
+  Telegram, the Claude CLI, ffmpeg and whisper-cli are replaced by stand-ins. The
+  tests cover how a request is repeated, cancelled and timed out, and which
+  messages the chat shows after an answer
+
+### Fixed
+
+- **Short answers reach the chat.** An answer of up to 20 characters, such as "Gern
+  geschehen!", was logged as complete but never sent. The same happened to a text
+  that followed less than 500 ms after the previous one, for example after a quick
+  tool call. The end of a text segment now creates the message if no streaming
+  update has done so before (`src/handlers/streaming.ts`). Ported from
+  [cc-telegram-bot v1.4.4](https://github.com/fidpa/cc-telegram-bot/releases/tag/v1.4.4)
+- **`/retry` sends the last message again.** It confirmed with "Wird
+  wiederholt..." and then did nothing. The command copied the grammY context with
+  a spread, which drops `from` and `chat` because they are getters on the
+  prototype, and the text handler returned without them
+- **`/stop` and `/new` work during a download and a transcription.** Before the
+  request reached Claude, both only set a flag and cleared it again after
+  100 ms, so the request ran anyway. For photos, videos, audio files and
+  documents the download was not covered at all. Each message now has an abort
+  signal of its own from the download on, which also ends ffmpeg and whisper-cli.
+  The chat shows "Abgebrochen." An album can be stopped while the bot still waits
+  for its other pictures
+- **A `!` message replaces a voice message that is still being transcribed.** Both
+  went to Claude before, for the same reason
+- **A request that hangs ends after three minutes.** `QUERY_TIMEOUT_MS` existed
+  but was never read, so an unreachable Bible endpoint kept the session busy and
+  held back every further message in the chat. The limit counts from the last
+  message, tool result or thinking event, so a long answer with many lookups is
+  not cut off. The user is told that the request took too long
+- **The privacy notice says what is stored, and for how long.** Anyone who uses
+  the text from `docs/datenschutz.md` in a group should replace it, because three
+  statements were wrong or missing:
+  - Anthropic does not process the messages "transiently". According to
+    [its documentation](https://code.claude.com/docs/en/data-usage) it keeps them
+    for 30 days, or for 5 years on a consumer account that allows training. The
+    notice also ruled out training for every account
+  - The audit log holds message and answer in full, not shortened. Only
+    `AUDIT_LOG_JSON=false` cuts them after 500 characters
+  - Claude Code writes every conversation to `~/.claude/projects/` in full and
+    keeps it for 30 days by default. `docs/sessions.md` tells the operator where
+    the files are
+- **The privacy notice is a template with marked gaps.** The bot name, Anthropic's
+  retention period and the sentence on training depend on the deployment. A table
+  at the top says what to fill in for which account. The notice also no longer
+  claims that the hosted Bible server belongs to the operator of the bot
+- **The privacy notice no longer names a model the bot does not run.** It said
+  Sonnet 4.5 in three places, while the default is `claude-sonnet-5` and
+  `CLAUDE_MODEL` can set any other. It now names Claude by Anthropic without a
+  version
+- **`docs/sessions.md` states the session limit correctly.** The bot keeps five
+  sessions for all users together, not five per user
+
 ## [1.5.11] - 2026-12-18: Console output no longer carries the bot token
 
 One security fix and a dependency update within the declared range. There are no
@@ -624,7 +734,8 @@ unrestricted agent, and `docs/security-limitations.md` says where they stop.
 - Core architecture: Grammy Telegram bot, Claude Agent SDK integration, streaming responses,
   multi-modal input (text, voice, photo, document, video), MCP support
 
-[Unreleased]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.11...HEAD
+[Unreleased]: https://github.com/fidpa/lydia-bible-bot/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.11...v1.6.0
 [1.5.11]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.10...v1.5.11
 [1.5.10]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.9...v1.5.10
 [1.5.9]: https://github.com/fidpa/lydia-bible-bot/compare/v1.5.8...v1.5.9

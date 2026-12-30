@@ -8,6 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 bun run start      # Run the bot
 bun run dev        # Run with auto-reload (--watch)
 bun run typecheck  # Run TypeScript type checking
+bun run test       # Run the tests
 bun install        # Install dependencies
 ```
 
@@ -24,7 +25,7 @@ Telegram message → Handler → Auth check → Rate limit → Claude session �
 ### Key Modules
 
 - **`src/index.ts`** - Entry point, registers handlers, starts polling
-- **`src/config.ts`** - Environment parsing, MCP loading, safety prompts
+- **`src/config.ts`** - Environment parsing (removes `TELEGRAM_BOT_TOKEN` from `process.env` after reading it), MCP loading, safety prompts
 - **`src/session.ts`** - `ClaudeSession` class wrapping Agent SDK with streaming, session persistence (`~/.lydia-bibel-bot/sessions.json`), and defense-in-depth safety checks
 - **`src/security.ts`** - `RateLimiter` (token bucket), path validation, command safety checks
 - **`src/formatting.ts`** - Markdown→HTML conversion for Telegram, tool status emoji formatting
@@ -58,6 +59,14 @@ Each message type has a dedicated async handler:
 - **Sequentialize middleware**: `@grammyjs/runner` sequentializes per `chat.id` to prevent
   races. Commands (`/`-prefix), interrupts (`!`-prefix) and callbacks bypass sequentialization
   so they still work while a request is in flight.
+- **One run per message**: every handler calls `session.startProcessing()` before the download
+  and passes the `signal` of that run to `fetch`, `transcribeVoice()` and
+  `sendMessageStreaming()`. `/stop`, `/new` and `!` abort all runs of the user, so they work at
+  every stage, and a later message is not affected. Call `run.finish()` in a `finally`, otherwise
+  the session counts as busy.
+- **Time limit without progress**: `sendMessageStreaming()` ends a query after `QUERY_TIMEOUT_MS`
+  (3 minutes) without a message, tool result or thinking event. `tool_progress` does not count,
+  because the CLI also sends it for a tool that hangs.
 - **File-based IPC for ask_user**: the `ask_user` MCP server writes JSON files to
   `~/.lydia-bibel-bot/ask-user/`; the bot polls for pending requests after the tool call.
   A `user_id` field in the request file prevents cross-user hijacking.
@@ -203,6 +212,8 @@ usable reference fall back to the ref-less variant.
 
 **Type checking**: Run `bun run typecheck` periodically while editing TypeScript files. Fix any type errors before committing.
 
+**Tests**: `bun run test` drives the handlers through a real grammY `Bot` and the real Agent SDK. Stand-ins replace Telegram, the Claude CLI (`test/helpers/claude-cli.ts`), ffmpeg and whisper-cli, see `test/setup.ts`. No request reaches Claude, and an installed bot on the same machine is not touched. An SDK update that changes the protocol between SDK and CLI can require an update of the stand-in.
+
 **After code changes**: Restart the bot so changes can be tested (`bun run start`).
 
 ## Gotchas & Anti-Patterns
@@ -227,9 +238,9 @@ line numbers (which drift); grep the snippet to jump there.
 - **Circular dependency `utils.ts ↔ session.ts`** (`utils.ts`, search `sessionModule`).
   `checkInterrupt()` needs `getSession()`, but `session.ts` already imports `utils.ts`; it is
   resolved with a lazy `await import("./session")`. Do not turn it into a top-level import.
-- **`handleRetry` builds a fake context via shallow spread** (`handlers/commands.ts`, search
-  `fakeCtx`). It works only because `handleText` reads just `ctx.message.text`, `ctx.from` and
-  `ctx.chat`. Widen the spread if that ever changes.
+- **Never spread a grammY context.** `ctx.from`, `ctx.chat` and most other fields are getters on
+  the prototype, and `{ ...ctx }` drops them without an error. Pass the values on instead, as
+  `handleRetry` does with `processText()` (`handlers/text.ts`).
 - **Temp files are not cleaned up by the handlers**: downloads land in `/tmp/telegram-bot/` and
   are reaped only by the periodic `cleanupTempFiles()` in `utils.ts` (10-minute interval,
   30-minute max age).

@@ -19,6 +19,7 @@ import {
   CLAUDE_MODEL,
   DISALLOWED_TOOLS,
   MCP_SERVERS,
+  QUERY_TIMEOUT_MS,
   SAFETY_PROMPT,
   SESSION_FILE,
   STREAMING_THROTTLE_MS,
@@ -77,6 +78,42 @@ function getTextFromMessage(msg: SDKMessage): string | null {
 }
 
 /**
+ * One message on its way through the bot, from the download to the answer.
+ *
+ * The signal is aborted by /stop, /new and a newer message, at any stage. Its
+ * reason says which, see StopReason.
+ */
+export interface ProcessingRun {
+  readonly signal: AbortSignal;
+  /** Call when the message is done, whatever the outcome. */
+  finish: () => void;
+}
+
+/** "interrupt": a newer message takes over, so the chat needs no notice. */
+export type StopReason = "stop" | "interrupt";
+
+/** Claude made no progress for the whole time limit. */
+export class QueryTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`No progress for ${timeoutMs / 1000} s`);
+    this.name = "QueryTimeoutError";
+  }
+}
+
+/**
+ * Whether an event shows that a request is moving. The CLI also reports a
+ * running tool every few seconds (`tool_progress`), even if that tool hangs, so
+ * only messages, tool results and thinking count.
+ */
+function isProgress(event: SDKMessage): boolean {
+  return (
+    event.type === "assistant" ||
+    event.type === "user" ||
+    (event.type === "system" && event.subtype === "thinking_tokens")
+  );
+}
+
+/**
  * Manages Claude Code sessions using the Agent SDK V1.
  */
 // Maximum number of sessions to keep in history
@@ -94,11 +131,11 @@ class ClaudeSession {
   lastMessage: string | null = null;
   conversationTitle: string | null = null;
 
-  private abortController: AbortController | null = null;
-  private isQueryRunning = false;
-  private stopRequested = false;
-  private _isProcessing = false;
-  private _wasInterruptedByNewMessage = false;
+  /** How long a request may go without progress. Shorter in tests. */
+  queryTimeoutMs = QUERY_TIMEOUT_MS;
+
+  // Usually one. An album or a second chat of the same user can add more.
+  private runs = new Set<AbortController>();
   private _userId: number | null = null;
 
   get isActive(): boolean {
@@ -106,74 +143,39 @@ class ClaudeSession {
   }
 
   get isRunning(): boolean {
-    return this.isQueryRunning || this._isProcessing;
+    return this.runs.size > 0;
   }
 
   /**
-   * Check if the last stop was triggered by a new message interrupt (! prefix).
-   * Resets the flag when called. Also clears stopRequested so new messages can proceed.
+   * Mark a message as being processed, so that stop() reaches it from the
+   * download on. Pass the signal to everything that takes time.
    */
-  consumeInterruptFlag(): boolean {
-    const was = this._wasInterruptedByNewMessage;
-    this._wasInterruptedByNewMessage = false;
-    if (was) {
-      // Clear stopRequested so the new message can proceed
-      this.stopRequested = false;
-    }
-    return was;
-  }
-
-  /**
-   * Mark that this stop is from a new message interrupt.
-   */
-  markInterrupt(): void {
-    this._wasInterruptedByNewMessage = true;
-  }
-
-  /**
-   * Clear the stopRequested flag (used after interrupt to allow new message to proceed).
-   */
-  clearStopRequested(): void {
-    this.stopRequested = false;
-  }
-
-  /**
-   * Mark processing as started.
-   * Returns a cleanup function to call when done.
-   */
-  startProcessing(): () => void {
-    this._isProcessing = true;
-    return () => {
-      this._isProcessing = false;
+  startProcessing(): ProcessingRun {
+    const controller = new AbortController();
+    this.runs.add(controller);
+    return {
+      signal: controller.signal,
+      finish: () => {
+        this.runs.delete(controller);
+      },
     };
   }
 
   /**
-   * Stop the currently running query or mark for cancellation.
-   * Returns: "stopped" if query was aborted, "pending" if processing will be cancelled, false if nothing running
+   * Cancel everything that is being processed for this user. A message that
+   * arrives afterwards starts a run of its own and is not affected.
    */
-  async stop(): Promise<"stopped" | "pending" | false> {
-    // If a query is actively running, abort it
-    if (this.isQueryRunning && this.abortController) {
-      this.stopRequested = true;
-      this.abortController.abort();
-      console.log("Stop requested - aborting current query");
-      return "stopped";
+  stop(reason: StopReason = "stop"): void {
+    for (const controller of this.runs) {
+      controller.abort(reason);
     }
-
-    // If processing but query not started yet
-    if (this._isProcessing) {
-      this.stopRequested = true;
-      console.log("Stop requested - will cancel before query starts");
-      return "pending";
-    }
-
-    return false;
+    this.runs.clear();
   }
 
   /**
    * Send a message to Claude with streaming updates via callback.
    *
+   * @param signal - from startProcessing(), cancels the request
    * @param ctx - grammY context for ask_user button display
    */
   async sendMessageStreaming(
@@ -181,6 +183,7 @@ class ClaudeSession {
     username: string,
     userId: number,
     statusCallback: StatusCallback,
+    signal: AbortSignal,
     chatId?: number,
     ctx?: Context
   ): Promise<string> {
@@ -228,11 +231,22 @@ class ClaudeSession {
       allowDangerouslySkipPermissions: true,
       systemPrompt: SAFETY_PROMPT,
       mcpServers: MCP_SERVERS,
+      // Only the servers from MCP_SERVERS. Without this, settingSources "user"
+      // also loads the MCP servers configured on the machine, and under
+      // bypassPermissions any group member could make the agent call them.
+      strictMcpConfig: true,
       // The Claude CLI attaches the account's claude.ai connectors (Gmail,
       // Drive, Calendar, ...) to every SDK session. Under bypassPermissions any
       // group member could make the agent call them. A true from any settings
       // source wins, so no settings.json can switch them back on.
       settings: { disableClaudeAiConnectors: true },
+      // Pass the settings above over stdin. By default they appear in the
+      // command line of the Claude process, which every user of the machine
+      // can read with ps. Without this option the SDK also prints a
+      // deprecation warning once per process as soon as
+      // pathToClaudeCodeExecutable is set, as it is below for an installed
+      // claude.
+      settingsDelivery: "initialize",
       // Empty by default. The rationale, and when to fill it, is documented at
       // DISALLOWED_TOOLS in src/config.ts.
       disallowedTools: DISALLOWED_TOOLS,
@@ -259,19 +273,25 @@ class ClaudeSession {
       this.sessionId = null;
     }
 
-    // Check if stop was requested during processing phase
-    if (this.stopRequested) {
-      console.log(
-        "Query cancelled before starting (stop was requested during processing)"
-      );
-      this.stopRequested = false;
+    // Stopped during download or transcription
+    if (signal.aborted) {
+      console.log("Query cancelled before starting");
       throw new Error("Query cancelled");
     }
 
-    // Create abort controller for cancellation
-    this.abortController = new AbortController();
-    this.isQueryRunning = true;
-    this.stopRequested = false;
+    // Ends the query: on stop(), or when it makes no progress
+    const abortController = new AbortController();
+    const abortQuery = () => abortController.abort();
+    signal.addEventListener("abort", abortQuery, { once: true });
+    let timedOut = false;
+    const startTimer = () =>
+      setTimeout(() => {
+        timedOut = true;
+        console.warn(`No progress for ${this.queryTimeoutMs} ms, aborting query`);
+        abortQuery();
+      }, this.queryTimeoutMs);
+    let timer = startTimer();
+
     this.queryStarted = new Date();
     this.currentTool = null;
 
@@ -289,16 +309,17 @@ class ClaudeSession {
         prompt: messageToSend,
         options: {
           ...options,
-          abortController: this.abortController,
+          abortController,
         },
       });
 
       // Process streaming response
       for await (const event of queryInstance) {
-        // Check for abort
-        if (this.stopRequested) {
-          console.log("Query aborted by user");
-          break;
+        if (abortController.signal.aborted) break;
+
+        if (isProgress(event)) {
+          clearTimeout(timer);
+          timer = startTimer();
         }
 
         // Capture session_id from first message
@@ -465,7 +486,7 @@ class ClaudeSession {
 
       if (
         isCleanupError &&
-        (queryCompleted || askUserTriggered || this.stopRequested)
+        (queryCompleted || askUserTriggered || abortController.signal.aborted)
       ) {
         console.warn(`Suppressed post-completion error: ${error}`);
       } else {
@@ -475,8 +496,8 @@ class ClaudeSession {
         throw error;
       }
     } finally {
-      this.isQueryRunning = false;
-      this.abortController = null;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abortQuery);
       this.queryStarted = null;
       this.currentTool = null;
       // Clean up context file to prevent cross-session leaks (SEC-004)
@@ -485,6 +506,13 @@ class ClaudeSession {
       } catch {
         // File may already be deleted
       }
+    }
+
+    if (timedOut && !queryCompleted && !askUserTriggered) {
+      const error = new QueryTimeoutError(this.queryTimeoutMs);
+      this.lastError = error.message;
+      this.lastErrorTime = new Date();
+      throw error;
     }
 
     this.lastActivity = new Date();

@@ -11,7 +11,7 @@ import type { PendingMediaGroup } from "../types";
 import { MEDIA_GROUP_TIMEOUT } from "../config";
 import { rateLimiter } from "../security";
 import { auditLogRateLimit } from "../utils";
-import { getSession } from "../session";
+import { getSession, QueryTimeoutError } from "../session";
 
 /**
  * Configuration for a media group handler.
@@ -34,7 +34,8 @@ export type ProcessGroupCallback = (
   caption: string | undefined,
   userId: number,
   username: string,
-  chatId: number
+  chatId: number,
+  signal: AbortSignal
 ) => Promise<void>;
 
 /**
@@ -80,14 +81,19 @@ export function createMediaGroupBuffer(config: MediaGroupConfig) {
       }
     }
 
-    await processCallback(
-      group.ctx,
-      group.items,
-      group.caption,
-      userId,
-      username,
-      chatId
-    );
+    try {
+      await processCallback(
+        group.ctx,
+        group.items,
+        group.caption,
+        userId,
+        username,
+        chatId,
+        group.run.signal
+      );
+    } finally {
+      group.run.finish();
+    }
 
     // Delete status message
     if (group.statusMsg) {
@@ -141,6 +147,8 @@ export function createMediaGroupBuffer(config: MediaGroupConfig) {
           () => processGroup(mediaGroupId, processCallback),
           MEDIA_GROUP_TIMEOUT
         ),
+        // Spans the wait for the rest of the album, so /stop works there too
+        run: getSession(userId).startProcessing(),
       });
     } else {
       // Add to existing group
@@ -171,16 +179,18 @@ export function createMediaGroupBuffer(config: MediaGroupConfig) {
 }
 
 /**
- * Shared error handler for media processing.
+ * Shared error handler for all message types.
  *
- * Cleans up tool messages and sends appropriate error response.
+ * Cleans up tool messages and tells the user what happened: cancelled, took too
+ * long, or failed.
  */
 export async function handleProcessingError(
   ctx: Context,
   error: unknown,
-  toolMessages: Message[]
+  toolMessages: Message[],
+  signal: AbortSignal
 ): Promise<void> {
-  console.error("Error processing media:", error);
+  console.error("Error processing message:", error);
 
   // Clean up tool messages
   for (const toolMsg of toolMessages) {
@@ -191,18 +201,16 @@ export async function handleProcessingError(
     }
   }
 
-  // Send error message
-  const errorStr = String(error);
-  const userId = ctx.from?.id;
-  if (errorStr.includes("abort") || errorStr.includes("cancel")) {
-    // Only show "Query stopped" if it was an explicit stop, not an interrupt from a new message
-    const session = userId ? getSession(userId) : null;
-    const wasInterrupt = session?.consumeInterruptFlag() ?? false;
-    if (!wasInterrupt) {
+  if (signal.aborted) {
+    // A newer message took over: its answer is the notice
+    if (signal.reason !== "interrupt") {
       await ctx.reply("🛑 Abgebrochen.");
     }
+  } else if (error instanceof QueryTimeoutError) {
+    await ctx.reply(
+      "⏱️ Die Anfrage hat zu lange gedauert und wurde beendet. Bitte versuche es erneut."
+    );
   } else {
-    console.error("Media processing error detail:", errorStr);
     await ctx.reply("❌ Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
   }
 }

@@ -8,6 +8,7 @@ import type { Context } from "grammy";
 import { getSession } from "../session";
 import { ALLOWED_USERS, RESTART_FILE } from "../config";
 import { isAuthorized, setPendingVoiceTrigger } from "../security";
+import { processText } from "./text";
 
 /**
  * /start - Show welcome message and status.
@@ -56,14 +57,8 @@ export async function handleNew(ctx: Context): Promise<void> {
 
   const session = getSession(userId!);
 
-  // Stop any running query
-  if (session.isRunning) {
-    const result = await session.stop();
-    if (result) {
-      await Bun.sleep(100);
-      session.clearStopRequested();
-    }
-  }
+  // Stop whatever is running, including a download or transcription
+  session.stop();
 
   // Clear session
   await session.kill();
@@ -72,7 +67,7 @@ export async function handleNew(ctx: Context): Promise<void> {
 }
 
 /**
- * /stop - Stop the current query (silently).
+ * /stop - Stop the current request at any stage.
  */
 export async function handleStop(ctx: Context): Promise<void> {
   const userId = ctx.from?.id;
@@ -82,18 +77,9 @@ export async function handleStop(ctx: Context): Promise<void> {
     return;
   }
 
-  const session = getSession(userId!);
-
-  if (session.isRunning) {
-    const result = await session.stop();
-    if (result) {
-      // Wait for the abort to be processed, then clear stopRequested so next message can proceed
-      await Bun.sleep(100);
-      session.clearStopRequested();
-    }
-    // Silent stop - no message shown
-  }
-  // If nothing running, also stay silent
+  // Nothing is said here. A request that had not reached Claude yet reports
+  // the cancellation itself.
+  getSession(userId!).stop();
 }
 
 /**
@@ -297,13 +283,17 @@ export async function handleVoiceCommand(ctx: Context): Promise<void> {
  */
 export async function handleRetry(ctx: Context): Promise<void> {
   const userId = ctx.from?.id;
+  const username = ctx.from?.username || "unknown";
+  const chatId = ctx.chat?.id;
+
+  if (!userId || !chatId) return;
 
   if (!isAuthorized(userId, ALLOWED_USERS)) {
     await ctx.reply("Unauthorized.");
     return;
   }
 
-  const session = getSession(userId!);
+  const session = getSession(userId);
 
   // Check if there's a message to retry
   if (!session.lastMessage) {
@@ -320,18 +310,5 @@ export async function handleRetry(ctx: Context): Promise<void> {
   const lastMessage = session.lastMessage;
   await ctx.reply("🔄 Wird wiederholt...");
 
-  // Simulate sending the message again by emitting a fake text message event
-  // We do this by directly calling the text handler logic
-  const { handleText } = await import("./text");
-
-  // Create a modified context with the last message
-  const fakeCtx = {
-    ...ctx,
-    message: {
-      ...ctx.message,
-      text: lastMessage,
-    },
-  } as Context;
-
-  await handleText(fakeCtx);
+  await processText(ctx, lastMessage, userId, username, chatId);
 }
